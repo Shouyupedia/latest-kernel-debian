@@ -1279,7 +1279,34 @@ jobs:
           git config user.name "Kernel Builder"
           git config user.email "kernel-builder@users.noreply.github.com"
           for commit in "${bbr3_commits[@]}"; do
-            git cherry-pick "$commit"
+            if git cherry-pick "$commit"; then
+              continue
+            fi
+
+            # v7.3.7 and the pinned BBR3 patch insert independent resets at
+            # the same spot in tcp_disconnect(). Keep both, but never guess
+            # how to resolve another commit, path, or conflict hunk.
+            if [[ "$commit" != 5b121d2f9e4f78cc7eff04290ae42381bad79655 ||
+                  "$(git diff --name-only --diff-filter=U)" != net/ipv4/tcp.c ]]; then
+              exit 1
+            fi
+            python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path('net/ipv4/tcp.c')
+          text = path.read_text()
+          resolved, count = re.subn(
+              r'(\ttp->rcv_ooopack = 0;\n)<<<<<<< HEAD\n(\ttp->rcv_collapse_credit = 0;\n)'
+              r'=======\n(\ttp->fast_ack_mode = 0;\n)>>>>>>> [^\n]+\n',
+              r'\1\2\3', text,
+          )
+          if count != 1 or re.search(r'^(?:<<<<<<<|=======|>>>>>>>)', resolved, re.M):
+              raise SystemExit('Unrecognized BBRv3 conflict in net/ipv4/tcp.c')
+          path.write_text(resolved, newline='\n')
+          PY
+            git add -- net/ipv4/tcp.c
+            GIT_EDITOR=true git cherry-pick --continue
           done
 
           # net/ipv4/Makefile is a GNU make file that kbuild parses on every
